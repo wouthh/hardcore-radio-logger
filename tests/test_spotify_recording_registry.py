@@ -200,6 +200,72 @@ def test_recording_ownership_conflict_rolls_back_and_is_redacted(tmp_path):
     assert config.db_path.read_bytes() == before_bytes
 
 
+@pytest.mark.parametrize("snapshot_isrc, keeps_owner", [("ISRC-A", True), ("ISRC-B", False)])
+def test_provider_title_correction_keeps_owner_only_with_same_isrc(tmp_path, snapshot_isrc, keeps_owner):
+    config = make_config(tmp_path)
+    init_db(config)
+    with connect(config) as con:
+        with transaction(con):
+            track = ensure_track(con, artist="Embrionyc", title="Pulse Resond", status="wanted")
+            upsert_spotify_asset(
+                con,
+                track_id=track["id"],
+                playlist_id="playlist",
+                spotify_track_id="owned-recording",
+                spotify_track_uri="spotify:track:owned-recording",
+                spotify_artist="Embrionyc",
+                spotify_title="Pulse Resond",
+                in_playlist=True,
+                match_confidence=1.0,
+                status="added",
+            )
+            con.execute(
+                "UPDATE spotify_playlist_recordings SET spotify_artist_ids = ?, spotify_isrc = ?, duration_ms = ?",
+                ('["artist-id"]', "ISRC-A", 180000),
+            )
+    client = FakeSpotify([recording("owned-recording", artist="Embrionyc", title="Pulse Respond", isrc=snapshot_isrc)])
+    if not keeps_owner:
+        with pytest.raises(SpotifyAssociationConflict):
+            scan_spotify_playlist(config, apply=True, client=client)
+        return
+    summary = scan_spotify_playlist(config, apply=True, client=client)
+    assert summary.linked == 1 and summary.ambiguous == 0
+    with connect(config) as con:
+        assert con.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 1
+        row = con.execute("SELECT * FROM spotify_playlist_recordings").fetchone()
+        assert row["track_id"] == track["id"] and row["association_status"] == "linked"
+
+
+def test_releases_already_owned_by_two_local_labels_keep_their_owners(tmp_path):
+    config = make_config(tmp_path)
+    init_db(config)
+    owners = {}
+    with connect(config) as con:
+        with transaction(con):
+            for spotify_id, artist in (("single-release", "Kili"), ("album-release", "Kili & MC Robs")):
+                track = ensure_track(con, artist=artist, title="The Final Verdict", status="wanted")
+                upsert_spotify_asset(
+                    con,
+                    track_id=track["id"],
+                    playlist_id="playlist",
+                    spotify_track_id=spotify_id,
+                    spotify_track_uri=f"spotify:track:{spotify_id}",
+                    spotify_artist="Kili, MC Robs",
+                    spotify_title="The Final Verdict",
+                    in_playlist=True,
+                    match_confidence=1.0,
+                    status="added",
+                )
+                owners[spotify_id] = track["id"]
+    snapshot = [recording(spotify_id, artist="Kili, MC Robs", title="The Final Verdict") for spotify_id in owners]
+    summary = scan_spotify_playlist(config, apply=True, client=FakeSpotify(snapshot))
+    assert summary.linked == 2 and summary.ambiguous == 0
+    with connect(config) as con:
+        assert con.execute("SELECT COUNT(*) FROM tracks").fetchone()[0] == 2
+        rows = con.execute("SELECT spotify_track_id, track_id FROM spotify_playlist_recordings").fetchall()
+        assert {row["spotify_track_id"]: row["track_id"] for row in rows} == owners
+
+
 def test_dry_run_prefers_known_owner_over_unestablished_canonical_duplicate(tmp_path):
     config = make_config(tmp_path)
     init_db(config)

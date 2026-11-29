@@ -611,6 +611,11 @@ def _stored_spotify_metadata_matches(row, item: SpotifyTrack) -> bool:
         except (TypeError, ValueError):
             return False
 
+    # Same provider ID and same ISRC is the same recording even when Spotify
+    # later corrects its title text (e.g. "Pulse Resond" -> "Pulse Respond").
+    if stored_isrc and item.isrc:
+        return True
+
     return canonical_key(stored_artist, stored_title) == canonical_key(item.artist, item.title) or likely_same_recording(
         artist=stored_artist,
         title=stored_title,
@@ -756,6 +761,22 @@ def _snapshot_association_plan(con, snapshot: PlaylistSnapshot) -> list[_Snapsho
                 and not _known_spotify_metadata_matches(provider_rows, items[0])
             ):
                 raise SpotifyAssociationConflict("Spotify playlist snapshot association conflict")
+        item_owners: dict[str, set[int]] = {}
+        for item in items:
+            owners = {asset_owners[item.track_id]} if item.track_id in asset_owners else set()
+            if item.track_id in registry_rows:
+                owners.add(int(registry_rows[item.track_id]["track_id"]))
+            item_owners[item.track_id] = owners
+        if len(known_owners) > 1 and all(len(owners) == 1 for owners in item_owners.values()):
+            # Releases of one song already linked to different local labels
+            # (e.g. single and album versions): keep every recording with its
+            # current owner instead of forcing one owner for the group.
+            for item in items:
+                if item.metadata_ambiguous:
+                    resolutions[item.track_id] = _SnapshotResolution(item, key, ambiguous_reason=ambiguous_reason)
+                else:
+                    resolutions[item.track_id] = _SnapshotResolution(item, key, track_id=next(iter(item_owners[item.track_id])))
+            continue
         if existing_track_id is not None:
             if known_owners and known_owners != {existing_track_id}:
                 known_owner_established = len(known_owners) == 1 and _spotify_track_has_established_history(

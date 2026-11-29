@@ -175,7 +175,12 @@ class YtDlpClient:
         node = self.config.get("HCR_NODE_RUNTIME") or shutil.which("node")
         if not node or not Path(node).is_file() or not os.access(node, os.X_OK):
             raise YouTubeFailure("configuration", "A managed executable Node runtime is required")
+        # Distro yt-dlp builds may omit the Node challenge-solver script;
+        # yt-dlp then fetches it for its own version and checks its pinned hash.
+        # The tv player variant is the default from yt-dlp 2026.11.23 on; drop
+        # it once the installed yt-dlp is at least that version.
         return [tool, "--ignore-config", "--js-runtimes", f"node:{node}",
+                "--remote-components", "ejs:github", "--extractor-args", "youtube:player_js_variant=tv",
                 "--socket-timeout", "15", "--retries", "0", "--extractor-retries", "0",
                 "--fragment-retries", "0", "--file-access-retries", "0", "--abort-on-unavailable-fragments"]
 

@@ -35,6 +35,8 @@ def test_search_completed_results_and_explicit_boundary_flags(tmp_path, entries)
     assert len(results) == len(entries)
     args = json.loads(logfile.read_text())
     assert '--ignore-config' in args and '--print' in args and '--dump-single-json' not in args
+    assert args[args.index('--remote-components') + 1] == 'ejs:github'
+    assert args[args.index('--extractor-args') + 1] == 'youtube:player_js_variant=tv'
     for flag in ('--retries', '--extractor-retries', '--fragment-retries', '--file-access-retries'):
         assert args[args.index(flag) + 1] == '0'
     assert args[-1] == 'ytsearch10:Artist - Song'

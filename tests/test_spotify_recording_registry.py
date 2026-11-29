@@ -266,6 +266,37 @@ def test_releases_already_owned_by_two_local_labels_keep_their_owners(tmp_path):
         assert {row["spotify_track_id"]: row["track_id"] for row in rows} == owners
 
 
+def test_owned_recording_reporting_another_owners_song_stays_fail_closed(tmp_path):
+    config = make_config(tmp_path)
+    init_db(config)
+    with connect(config) as con:
+        with transaction(con):
+            for spotify_id, artist, title, isrc in (("a", "Drokz", "The Mind", "ISRC-A"), ("b", "Angerfist", "Raise Your Fist", "ISRC-B")):
+                track = ensure_track(con, artist=artist, title=title, status="wanted")
+                upsert_spotify_asset(
+                    con,
+                    track_id=track["id"],
+                    playlist_id="playlist",
+                    spotify_track_id=spotify_id,
+                    spotify_track_uri=f"spotify:track:{spotify_id}",
+                    spotify_artist=artist,
+                    spotify_title=title,
+                    in_playlist=True,
+                    match_confidence=1.0,
+                    status="added",
+                )
+                con.execute(
+                    "UPDATE spotify_playlist_recordings SET spotify_isrc = ? WHERE spotify_track_id = ?",
+                    (isrc, spotify_id),
+                )
+        before = list(con.iterdump())
+    snapshot = [recording(spotify_id, artist="Drokz", title="The Mind", isrc="ISRC-A") for spotify_id in ("a", "b")]
+    with pytest.raises(SpotifyAssociationConflict):
+        scan_spotify_playlist(config, apply=True, client=FakeSpotify(snapshot))
+    with connect(config) as con:
+        assert list(con.iterdump()) == before
+
+
 def test_dry_run_prefers_known_owner_over_unestablished_canonical_duplicate(tmp_path):
     config = make_config(tmp_path)
     init_db(config)

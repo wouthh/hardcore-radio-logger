@@ -767,10 +767,27 @@ def _snapshot_association_plan(con, snapshot: PlaylistSnapshot) -> list[_Snapsho
             if item.track_id in registry_rows:
                 owners.add(int(registry_rows[item.track_id]["track_id"]))
             item_owners[item.track_id] = owners
-        if len(known_owners) > 1 and all(len(owners) == 1 for owners in item_owners.values()):
+
+        def _matches_own_owner(item: SpotifyTrack) -> bool:
+            owner_id = next(iter(item_owners[item.track_id]))
+            owner_artist, owner_title = owner_labels.get(owner_id, ("", ""))
+            return (
+                owner_identity.get(owner_id) == _recording_identity_key(item)
+                or likely_same_recording(
+                    artist=owner_artist, title=owner_title, other_artist=item.artist, other_title=item.title
+                )
+                or _known_spotify_metadata_matches(provider_rows, item)
+            )
+
+        if (
+            len(known_owners) > 1
+            and all(len(owners) == 1 for owners in item_owners.values())
+            and all(item.metadata_ambiguous or _matches_own_owner(item) for item in items)
+        ):
             # Releases of one song already linked to different local labels
             # (e.g. single and album versions): keep every recording with its
-            # current owner instead of forcing one owner for the group.
+            # current owner instead of forcing one owner for the group, as
+            # long as each recording still matches its own owner.
             for item in items:
                 if item.metadata_ambiguous:
                     resolutions[item.track_id] = _SnapshotResolution(item, key, ambiguous_reason=ambiguous_reason)
